@@ -73,8 +73,8 @@ OBJECTIVE_REFERENCES = {
     "drawdown": [0.40, 0.10, 0.80],
 }
 
-# Optimizer runs take seconds each, so their tables are cached here (git-ignored).
-FRONTS_DIR = "data/fronts"
+# Runs of this branch's code, cached apart from `data/fronts` (git-ignored).
+FRONTS_DIR = "data/fronts_optimization_tweaks"
 # The budget of the main runs. At 3,000 the fronts still grew about 1% per
 # tripling of the budget, and a larger budget helps `RandomSearch` more, so
 # 10,000 is the tougher test of `NGOpt`.
@@ -583,27 +583,37 @@ def simulate_portfolio(
     check_weights(target_weights, returns.shape[1])
     check_weights(initial_weights, returns.shape[1])
 
-    rebalance_days = get_rebalance_days(rebal_freq, returns.index)
-
+    rebal = get_rebalance_days(rebal_freq, returns.index)
     r = returns.to_numpy()
-    w = initial_weights.copy()
+    days = np.arange(len(r))
 
-    net = []
-    turnover = []
+    # First day of each day's stretch: the latest rebalance day, or day 0.
+    start = np.maximum.accumulate(np.where(rebal, days, 0))
 
-    for t in range(len(r)):
-        if rebalance_days[t]:
-            turnover.append(compute_turnover(target_weights, w))
-            w = target_weights.copy()
-        else:
-            turnover.append(0.0)
-        gross = w @ r[t]
-        net.append(gross - cost_bps / 10000 * turnover[-1])
-        w = w * (1 + r[t]) / (1 + gross)
+    # Start weights: the target after a trade, the initial weights before the first.
+    start_w = np.where(
+        (np.cumsum(rebal) > 0)[:, None], target_weights, initial_weights
+    )
 
+    growth = np.cumprod(1 + r, axis=0)
+    growth_before = np.vstack([np.ones(r.shape[1]), growth[:-1]])
+    since_start = growth / growth_before[start]
+
+    value = (since_start * start_w).sum(axis=1)
+    value_before = np.where(days == start, 1.0, np.r_[1.0, value[:-1]])
+    gross = value / value_before - 1
+
+    end_w = since_start * start_w / value[:, None]
+    before_trade = np.vstack([initial_weights, end_w[:-1]])
+    turnover = np.where(
+        rebal, np.abs(target_weights - before_trade).sum(axis=1), 0.0
+    )
+
+    net = gross - cost_bps / 10000 * turnover
     net = pd.Series(net, index=returns.index)
     turnover = pd.Series(turnover, index=returns.index)
-    return net, turnover, w
+
+    return net, turnover, end_w[-1]
 
 
 def annualized_return(returns: pd.Series) -> float:
@@ -879,6 +889,7 @@ def portfolio_losses(
     cost_bps: float,
     *,
     objective: str = "volatility",
+    sigma: Optional[pd.DataFrame] = None,
 ) -> List[float]:
     """
     Compute the losses of a portfolio, e.g., [volatility, -net_return].
@@ -887,21 +898,28 @@ def portfolio_losses(
         order; "cvar" replaces the volatility with the `cvar()` of the net
         daily returns, which include the drift and the costs; "drawdown" adds
         the depth of their `max_drawdown()`, >= 0, as a third loss
+    :param sigma: annualized covariance of `train_returns`, computed here by
+        default
     """
     hdbg.dassert_in(objective, OBJECTIVE_COLUMNS)
     net, _, _ = simulate_portfolio(
         train_returns, weights, rebal_freq=rebal_freq, cost_bps=cost_bps
     )
+
     net_annual = annualized_return(net)
+
     if objective == "cvar":
         risk = cvar(net)
     else:
-        sigma = train_returns.cov() * TRADING_DAYS_PER_YEAR
+        if sigma is None:
+            sigma = train_returns.cov() * TRADING_DAYS_PER_YEAR
         var = weights @ sigma @ weights
         risk = np.sqrt(var)
     losses = [float(risk), -float(net_annual)]
+
     if objective == "drawdown":
         losses.append(-max_drawdown(net))
+
     return losses
 
 
@@ -974,6 +992,7 @@ def run_optimizer(
     opt = ng.optimizers.registry[name](parametrization=param, budget=budget)
     opt.tell(ng.p.MultiobjectiveReference(), OBJECTIVE_REFERENCES[objective])
     history = []
+    sigma = train_returns.cov() * TRADING_DAYS_PER_YEAR
     for _ in range(budget):
         cand = opt.ask()
         weights = to_weights(cand.value["weights"])
@@ -983,6 +1002,7 @@ def run_optimizer(
             train_returns,
             cost_bps,
             objective=objective,
+            sigma=sigma,
         )
         opt.tell(cand, losses)
         history.append(_to_row(cand.value, losses, tickers, objective=objective))
