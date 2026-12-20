@@ -616,7 +616,9 @@ def simulate_portfolio(
     return net, turnover, end_w[-1]
 
 
-def annualized_return(returns: pd.Series) -> float:
+def annualized_return(
+    returns: Union[pd.Series, pd.DataFrame]
+) -> Union[float, pd.Series]:
     """
     Annualize the mean daily return: the mean times 252 trading days.
 
