@@ -2020,9 +2020,8 @@ hintros.print_obj_info(utils.calmar_ratio)
 #   moved the losses by less than $10^{-13}$, left every `RandomSearch` run
 #   unchanged, and sent every `NGOpt` run down another path, taking seed 0 at
 #   10 basis points from the lowest of the five seeds to the highest (Cells
-#   4.3 and 6.1). The
-#   conclusions averaged over folds and seeds held; those drawn inside one fold
-#   did not (Cell 6.2)
+#   4.3 and 6.1). The conclusions averaged over folds and seeds held; those
+#   drawn inside one fold did not (Cell 6.2)
 # - Simple portfolios that the 40% cap rules out ended 2011-2025 with more
 #   wealth (100% SPY, a 60/40 mix reset each January), but picking them took
 #   hindsight (Cell 5.4)

@@ -8,9 +8,14 @@
   rate from the Ken French data library, cached in `data/` with provenance files
 - **Output**:
   - Two notebooks with their tables and figures
-  - The Pareto fronts of every optimizer run, cached in `data/fronts/`
+  - The Pareto fronts of every optimizer run, cached in
+    `data/fronts_optimization_tweaks/`
 - **Users**: readers who know Python and machine learning, but not Nevergrad or
   finance; reviewers of the class project
+- **This branch** (`optimization_tweaks`, made after the submission): the
+  simulator runs all the days at once with NumPy, and each optimizer run
+  computes the training covariance once; its runs are cached apart from the
+  submitted version's `data/fronts/`, and every result below comes from them
 
 ## Quick Start
 
@@ -50,7 +55,7 @@
 | ETF               | A fund traded like a stock that holds a basket, e.g., SPY holds the S&P 500 stocks                     |
 | Weight            | The fraction of the money in one ETF; the nine weights sum to 1                                        |
 | Rebalancing       | Trading back to the target weights after prices moved them                                             |
-| Turnover          | The weight changes of the trades, buys plus sells: 0.58 a year means trades worth 58% of the portfolio |
+| Turnover          | The weight changes of the trades, buys plus sells: 0.53 a year means trades worth 53% of the portfolio |
 | Basis point (bps) | 0.01%; a cost of 10 bps loses 0.10% of each amount traded                                              |
 | Volatility        | The standard deviation of the daily returns, scaled to a year                                          |
 | Sharpe ratio      | The yearly return above the T-bill rate, divided by the volatility                                     |
@@ -112,31 +117,40 @@
     this image first
 - Run `nevergrad.API.ipynb` top to bottom: it needs no data and runs in seconds
 - Run `nevergrad.example.ipynb` top to bottom
-  - Each optimizer run is cached in `data/fronts/` (git-ignored), so the first
-    run computes the fronts and later runs only load them
+  - Each optimizer run is cached in `data/fronts_optimization_tweaks/`
+    (git-ignored), so the first run computes the fronts and later runs only load
+    them
   - On an empty cache, Cells 4.2 and 4.3 run their optimizations one after the
     other, and Cells 6.1, 7.1, and 7.2 run theirs in 10 parallel processes; each
     prints how many runs were missing
   - The first run computes 512 optimizations; the times below were measured on
-    Docker Desktop with 14 CPUs, while other jobs ran during Cells 6.1 and 7.2
+    Docker Desktop with 14 CPUs, with no other build running
 
     | Cell           | Runs computed | Processes | Measured time |
     | :------------- | ------------: | --------: | ------------: |
-    | 4.2            |             3 |         1 |       1.3 min |
-    | 4.3            |            29 |         1 |      26.8 min |
-    | 6.1            |           420 |        10 |      66.8 min |
-    | 7.1            |            30 |        10 |       5.6 min |
-    | 7.2            |            30 |        10 |      41.3 min |
-    | Whole notebook |           512 |           |       142 min |
+    | 4.2            |             3 |         1 |       0.9 min |
+    | 4.3            |            29 |         1 |       9.9 min |
+    | 6.1            |           420 |        10 |      26.0 min |
+    | 7.1            |            30 |        10 |       3.4 min |
+    | 7.2            |            30 |        10 |     133.9 min |
+    | Whole notebook |           512 |           |       174 min |
 
-  - On an empty cache, Cells 4.3, 6.1, 7.1, and 7.2 also print Nevergrad
+  - Cell 7.2 takes the longest: two of its `NGOpt` runs, the folds of 2013 and
+    2023, build fronts of 2,697 and 2,161 points, and Nevergrad's work for each
+    candidate grows with the front
+  - On an empty cache, Cells 4.2, 4.3, 6.1, 7.1, and 7.2 also print Nevergrad
     warnings to stderr: "BadLossWarning: Updating fitness with inf value" and
     "LossTooLargeWarning: Clipping very high value inf"
     - They are harmless: every loss of every run is finite, and the inf is a
       score that Nevergrad's tracker of the Pareto front gives some candidates
-  - With a full cache, the notebook runs in about 7 minutes
-- Delete `data/fronts/` after changing the optimizer code: the file names hold
-  every input of a run, but not the code
+  - With a full cache, the notebook runs in about 2 minutes
+- After changing any code that the runs use, empty the cache, or point
+  `FRONTS_DIR` of `nevergrad_utils.py` at a new dir
+  - The file names hold every input of a run, but not the code, and even a
+    change in the last digits of the losses changes every `NGOpt` run (example
+    Cell 4.3)
+  - This branch caches its runs apart for this reason, so the submitted runs in
+    `data/fronts/` stay as they were
 
 ## Run the Example Headless
 
@@ -201,25 +215,26 @@
 
 - Each choice of the project, with its reason and the cell that shows it:
 
-| Decision              | Choice                                                                                                 | Why                                                                                                                                                                                                                                   |
-| :-------------------- | :----------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Folds                 | Walk-forward: 5 training years, then 1 test year, rolled yearly; test years 2011-2025                  | Every estimate, search, and pick uses only its training window, so each test year is out of sample (Cell 1.3)                                                                                                                         |
-| Weights               | Nine free numbers mapped to weights by a softmax                                                       | Any vector gives long-only weights that sum to 1, so the search needs no bounds; a softmax never reaches exactly 0, so picks keep tiny weights (Cell 3.1)                                                                             |
-| Cap                   | No ETF above 40%, with `register_cheap_constraint()`                                                   | Nevergrad checks it inside `ask()` and draws again, so no evaluation is spent on a broken candidate: 0 of 10,000 broke it (Cells 3.3 and 4.2)                                                                                         |
-| Rebalancing           | A `Choice` of monthly, quarterly, or annual                                                            | A discrete decision that the optimizer trades off against the cost of turnover (Cell 2.1)                                                                                                                                             |
-| Losses                | Minimize `[volatility, -net_return]`, net return = gross return minus cost times turnover              | Nevergrad minimizes every loss, so the return enters with its sign flipped (Cell 3.2)                                                                                                                                                 |
-| Cost                  | 10 bps per unit of turnover; 0 and 25 bps in the robustness sweep                                      | A simple linear cost that enters the search, the pick, and the test years; Part 6 checks the result from 0 to 25 bps                                                                                                                  |
-| Reference point       | 40% volatility and -10% net return, told with `MultiobjectiveReference`                                | Bounds the hypervolume and keeps the search away from useless corners (Cell 4.2)                                                                                                                                                      |
-| Optimizers and budget | `NGOpt` against `RandomSearch`, 10,000 evaluations each per fold                                       | Equal compute; a larger budget helps `RandomSearch` more, so 10,000 is the tougher test of `NGOpt` (Cell 4.2)                                                                                                                         |
-| Seeding               | `param.random_state.seed(seed)`                                                                        | The parametrization's own generator fixes every draw; `np.random.seed()` breaks if anything draws from NumPy's global generator first (Cell 4.1)                                                                                      |
-| Selection rule        | In each fold, the front point with the highest training Sharpe, from simulated net returns             | One fixed rule keeps the test honest; each point is simulated at its own frequency and cost, with the training window's T-bill rate, since the volatility loss ignores the drift between rebalances and has no T-bill rate (Cell 5.1) |
-| Chained test years    | Each test year starts from the previous year's drifted holdings                                        | Charges the year-start trade to the new pick, using only past holdings, so nothing leaks: in 2023 that trade has a turnover of 1.29 (Cell 5.1)                                                                                        |
-| Baselines             | Equal weight and long-only minimum variance, rebalanced monthly; minimum variance is not capped at 40% | The closed form goes short in every fold, so long-only needs a solver (Cell 2.2); capped, it would be a different, constrained portfolio instead of the textbook comparator, which holds 61% to 82% IEF (Cell 3.3)                    |
-| T-bill rate           | Ken French monthly rate: the training-window average to pick, the test-year average to score           | A zero rate misranks portfolios when rates move: 2023's training window averaged 1.15%, while 2023 paid 4.8% (Cells 2.3 and 5.1)                                                                                                      |
-| CVaR bonus            | Daily 95% CVaR of simulated net returns, reference 0.06 a day                                          | The CVaR has no rule that scales it to a year; 0.06 is about the daily CVaR of a portfolio with 40% yearly volatility (Cell 7.1)                                                                                                      |
-| Drawdown bonus        | The depth of the maximum drawdown as a third loss, reference 0.80                                      | 0.80 is above the deepest fall of any ETF in a training window, VNQ's 73% (Cell 7.2)                                                                                                                                                  |
-| Cache                 | One history file and one front file per run in `data/fronts/`, named by every input                    | The name holds a hash of the training returns, the cap, and the reference point, so other data or settings never load a stale run                                                                                                     |
-| Parallel runs         | `fill_fronts_cache()` runs the missing runs in new ("spawn") processes, 10 by default                  | Forking a notebook kernel that runs threads can deadlock; each run is seeded on its own, so the cache equals that of serial runs                                                                                                      |
+| Decision              | Choice                                                                                                  | Why                                                                                                                                                                                                                                   |
+| :-------------------- | :------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Folds                 | Walk-forward: 5 training years, then 1 test year, rolled yearly; test years 2011-2025                   | Every estimate, search, and pick uses only its training window, so each test year is out of sample (Cell 1.3)                                                                                                                         |
+| Weights               | Nine free numbers mapped to weights by a softmax                                                        | Any vector gives long-only weights that sum to 1, so the search needs no bounds; a softmax never reaches exactly 0, so picks keep tiny weights (Cell 3.1)                                                                             |
+| Cap                   | No ETF above 40%, with `register_cheap_constraint()`                                                    | Nevergrad checks it inside `ask()` and draws again, so no evaluation is spent on a broken candidate: 0 of 10,000 broke it (Cells 3.3 and 4.2)                                                                                         |
+| Rebalancing           | A `Choice` of monthly, quarterly, or annual                                                             | A discrete decision that the optimizer trades off against the cost of turnover (Cell 2.1)                                                                                                                                             |
+| Losses                | Minimize `[volatility, -net_return]`, net return = gross return minus cost times turnover               | Nevergrad minimizes every loss, so the return enters with its sign flipped (Cell 3.2)                                                                                                                                                 |
+| Simulator             | All the days of a portfolio at once with NumPy; the training covariance once per optimizer run          | About 10 times faster than a loop over the days, and equal to it within 1e-14; the last-digit differences still change every `NGOpt` run, as a new seed would (Cells 2.1, 3.2, 4.3, and 6.1)                                          |
+| Cost                  | 10 bps per unit of turnover; 0 and 25 bps in the robustness sweep                                       | A simple linear cost that enters the search, the pick, and the test years; Part 6 checks the result from 0 to 25 bps                                                                                                                  |
+| Reference point       | 40% volatility and -10% net return, told with `MultiobjectiveReference`                                 | Bounds the hypervolume and keeps the search away from useless corners (Cell 4.2)                                                                                                                                                      |
+| Optimizers and budget | `NGOpt` against `RandomSearch`, 10,000 evaluations each per fold                                        | Equal compute; a larger budget helps `RandomSearch` more, so 10,000 is the tougher test of `NGOpt` (Cell 4.2)                                                                                                                         |
+| Seeding               | `param.random_state.seed(seed)`                                                                         | The parametrization's own generator fixes every draw; `np.random.seed()` breaks if anything draws from NumPy's global generator first (Cell 4.1)                                                                                      |
+| Selection rule        | In each fold, the front point with the highest training Sharpe, from simulated net returns              | One fixed rule keeps the test honest; each point is simulated at its own frequency and cost, with the training window's T-bill rate, since the volatility loss ignores the drift between rebalances and has no T-bill rate (Cell 5.1) |
+| Chained test years    | Each test year starts from the previous year's drifted holdings                                         | Charges the year-start trade to the new pick, using only past holdings, so nothing leaks: in 2023 that trade has a turnover of 1.15 (Cell 5.1)                                                                                        |
+| Baselines             | Equal weight and long-only minimum variance, rebalanced monthly; minimum variance is not capped at 40%  | The closed form goes short in every fold, so long-only needs a solver (Cell 2.2); capped, it would be a different, constrained portfolio instead of the textbook comparator, which holds 61% to 82% IEF (Cell 3.3)                    |
+| T-bill rate           | Ken French monthly rate: the training-window average to pick, the test-year average to score            | A zero rate misranks portfolios when rates move: 2023's training window averaged 1.15%, while 2023 paid 4.8% (Cells 2.3 and 5.1)                                                                                                      |
+| CVaR bonus            | Daily 95% CVaR of simulated net returns, reference 0.06 a day                                           | The CVaR has no rule that scales it to a year; 0.06 is about the daily CVaR of a portfolio with 40% yearly volatility (Cell 7.1)                                                                                                      |
+| Drawdown bonus        | The depth of the maximum drawdown as a third loss, reference 0.80                                       | 0.80 is above the deepest fall of any ETF in a training window, VNQ's 73% (Cell 7.2)                                                                                                                                                  |
+| Cache                 | One history file and one front file per run in `data/fronts_optimization_tweaks/`, named by every input | The name holds a hash of the training returns, the cap, and the reference point, so other data or settings never load a stale run; it does not cover the code, so this branch uses its own dir                                        |
+| Parallel runs         | `fill_fronts_cache()` runs the missing runs in new ("spawn") processes, 10 by default                   | Forking a notebook kernel that runs threads can deadlock; each run is seeded on its own, so the cache equals that of serial runs                                                                                                      |
 
 # Results
 
@@ -231,9 +246,10 @@
 
 - `NGOpt`'s front has the larger hypervolume than `RandomSearch`'s in 15 of 15
   folds
-  - In 2023: 0.0636 with 86 points against 0.0589 with 25 points
+  - In 2023: 0.0639 with 484 points against 0.0589 with 25 points
+  - The margin runs from 0.2% (2011) to 8.6% (2023), 5.2% on average
 - Against the best possible front of the training window, computed exactly
-  without costs, `NGOpt` misses by 0.19 points of yearly return on average in
+  without costs, `NGOpt` misses by 0.04 points of yearly return on average in
   2023, and `RandomSearch` by 1.31
 
 ## Out of Sample (Cells 5.2-5.4)
@@ -244,7 +260,7 @@
 
 | Strategy                        | Mean Sharpe | Mean yearly return | Mean yearly max drawdown | Turnover a year | $1 becomes | Worst drawdown |
 | :------------------------------ | ----------: | -----------------: | -----------------------: | --------------: | ---------: | -------------: |
-| `NGOpt` pick                    |        0.97 |               7.9% |                    -7.2% |            0.58 |      $2.85 |         -21.9% |
+| `NGOpt` pick                    |        1.00 |               7.9% |                    -7.2% |            0.53 |      $2.86 |         -20.7% |
 | Equal weight                    |        0.69 |               6.1% |                    -8.4% |            0.28 |      $2.29 |         -20.6% |
 | Minimum variance                |        0.77 |               4.1% |                    -4.8% |            0.22 |      $1.77 |         -17.1% |
 | 100% SPY, bought and held       |        1.09 |              14.9% |                   -12.8% |               0 |      $7.09 |         -33.7% |
@@ -252,9 +268,10 @@
 | 60/40 SPY/IEF, reset each Jan 1 |        1.18 |               9.9% |                    -7.6% |            0.06 |      $3.90 |         -21.4% |
 
 - `NGOpt`'s pick has the highest Sharpe of the three active strategies in 7 of
-  15 test years, and the lowest in 4, including 2022
-- Its Sharpe falls from 1.22 on the training windows to 0.97 on the test years,
-  and its turnover rises from 0.15 to 0.58 a year, mostly from the year-start
+  15 test years, and the lowest in 2 (2012 and 2013); three equally good
+  strategies would give 7 or more 20% of the time
+- Its Sharpe falls from 1.22 on the training windows to 1.00 on the test years,
+  and its turnover rises from 0.11 to 0.53 a year, mostly from the year-start
   switch to a new pick
 - The passive benchmarks did better over 2011-2025, but choosing them took
   hindsight, and the 40% cap rules both out
@@ -266,17 +283,23 @@
 
 | Cost   | `NGOpt`         | `RandomSearch`  | Equal weight | Minimum variance |
 | :----- | :-------------- | :-------------- | -----------: | ---------------: |
-| 0 bps  | 0.998 +/- 0.019 | 0.939 +/- 0.037 |        0.693 |            0.774 |
-| 10 bps | 0.985 +/- 0.013 | 0.931 +/- 0.038 |        0.689 |            0.769 |
-| 25 bps | 0.987 +/- 0.024 | 0.917 +/- 0.042 |        0.684 |            0.761 |
+| 0 bps  | 0.999 +/- 0.039 | 0.939 +/- 0.037 |        0.693 |            0.774 |
+| 10 bps | 0.982 +/- 0.013 | 0.931 +/- 0.038 |        0.689 |            0.769 |
+| 25 bps | 0.972 +/- 0.013 | 0.917 +/- 0.042 |        0.684 |            0.761 |
 
-- The lead of `NGOpt` over minimum variance, 0.22 at each cost, is 9 to 16 seed
-  standard deviations, but only about one standard error of the 15 test years
-  (0.21, ahead in 9 of 15): a lucky seed is ruled out, lucky years are not
+- The lead of `NGOpt` over minimum variance, 0.21 to 0.23, holds for every seed
+  at every cost, but it is only about one standard error of the 15 test years
+  (0.21 to 0.22, ahead in 8 to 10 of 15): a lucky seed is ruled out, lucky years
+  are not
 - `NGOpt`'s front has the larger hypervolume in 223 of 225 (cost, seed, fold)
   runs
-- From 0 to 25 bps, the baselines lose about 0.01 in Sharpe; the drops of both
-  optimizers are smaller than the noise of comparing two 5-seed means
+- From 0 to 25 bps, the baselines lose about 0.01 in Sharpe, `RandomSearch`
+  0.02, and `NGOpt` 0.03; with 5 seeds, neither optimizer's drop is clearly
+  measurable: `NGOpt`'s is 1.5 times the noise of comparing two 5-seed means
+- A single `NGOpt` run is one draw: replacing the simulator's day-by-day loop
+  moved the losses by less than 1e-13, left all 255 `RandomSearch` runs
+  unchanged, and sent every `NGOpt` run down another path, taking seed 0 at 10
+  bps from 0.969, the lowest of the five seeds, to 0.997, the highest
 
 ## Bonus Objectives (Cells 7.1-7.2)
 
@@ -284,44 +307,54 @@
 
 | Pick                     | Mean Sharpe | Test-year CVaR, a day | Mean yearly max drawdown | $1 becomes |
 | :----------------------- | ----------: | --------------------: | -----------------------: | ---------: |
-| Volatility front, Sharpe |       0.969 |                 1.10% |                   -7.16% |      $2.85 |
-| CVaR front, Sharpe       |       0.997 |                 1.09% |                   -6.95% |      $2.89 |
-| CVaR front, CVaR ratio   |       1.014 |                 1.10% |                   -7.07% |      $2.93 |
+| Volatility front, Sharpe |       0.997 |                 1.11% |                   -7.16% |      $2.86 |
+| CVaR front, Sharpe       |       1.018 |                 1.08% |                   -6.98% |      $2.90 |
+| CVaR front, CVaR ratio   |       1.050 |                 1.08% |                   -6.92% |      $3.00 |
 | Equal weight             |       0.689 |                 1.24% |                   -8.44% |      $2.29 |
 | Minimum variance         |       0.769 |                 0.69% |                   -4.80% |      $1.77 |
 
-- The two fronts nearly coincide: each is larger by its own risk in only 8 and 7
-  of 15 folds
+- The two fronts nearly coincide: each is larger by its own risk in only 8 of 15
+  folds, and in 14 of the 15 one front wins by both risks, so they differ by how
+  far each search went, not by the risk it optimized
 - The CVaR picks move from corporate bonds (LQD) and commodities (DBC) to
-  government bonds (IEF), which gained on SPY's worst days
-- The test-year CVaR does not change; the CVaR-ratio pick's lead in Sharpe,
-  +0.045 with a standard error of 0.029, is too small to tell from noise
+  government bonds (IEF and TLT), which gained on SPY's worst days
+- The test-year CVaR barely changes; the CVaR-ratio pick leads in Sharpe by
+  +0.053, with a standard error of 0.034, in 12 of 15 years
+  - A sign test alone would call 12 of 15 unlikely by chance (3.5%), but the
+    mean lead is only 1.5 standard errors, the bonus makes several comparisons,
+    and with the day-by-day simulator the same comparison gave +0.045 and 10 of
+    15: it is a hint for the 5 seeds of Part 6, not a result
 
 - Maximum drawdown as a third loss (Cell 7.2)
 
 | Pick             | Mean Sharpe | Mean yearly max drawdown | Worst drawdown | $1 becomes |
 | :--------------- | ----------: | -----------------------: | -------------: | ---------: |
-| 2 losses, Sharpe |       0.969 |                   -7.16% |        -21.89% |      $2.85 |
-| 3 losses, Sharpe |       0.984 |                   -7.05% |        -21.32% |      $2.75 |
-| 3 losses, Calmar |       0.874 |                   -7.00% |        -19.10% |      $2.74 |
+| 2 losses, Sharpe |       0.997 |                   -7.16% |        -20.72% |      $2.86 |
+| 3 losses, Sharpe |       1.008 |                   -7.02% |        -21.38% |      $2.91 |
+| 3 losses, Calmar |       0.858 |                   -7.01% |        -19.34% |      $2.74 |
 | Equal weight     |       0.689 |                   -8.44% |        -20.61% |      $2.29 |
 | Minimum variance |       0.769 |                   -4.80% |        -17.10% |      $1.77 |
 
-- With three losses the median `NGOpt` front grows from 122 to 204 points, and
-  its volume beats `RandomSearch`'s in 15 of 15 folds, by 6.8% on average
+- With three losses the median `NGOpt` front grows from 95 to 637 points, and
+  its volume beats `RandomSearch`'s in 15 of 15 folds, by 6.6% on average
 - The Calmar pick (return above the T-bill rate per unit of drawdown) has
-  shallower training drawdowns, 9.8% against 11.2%, but its yearly test
-  drawdowns barely change, and one year, 2014, costs it 1.644 in Sharpe
+  shallower training drawdowns, 9.5% against 11.5%, but its yearly test
+  drawdowns barely change, and its mean Sharpe is 0.139 lower, 1.2 standard
+  errors, with 2014 alone costing 1.452
 
 ## Limitations
 
 - In-sample against out-of-sample gap: the picks look better on their training
-  windows than on their test years (Sharpe 1.22 against 0.97)
+  windows than on their test years (Sharpe 1.22 against 1.00)
 - Few test years: 15 yearly results give a standard error of about 0.21 on the
   lead over minimum variance, as large as the lead
 - Estimation risk: near-ties on the training window lead to widely different
   test years; in 2023, 500 variants of the pick have a training Sharpe standard
-  deviation of 0.0059 and a test one of 0.140 (Cell 6.2)
+  deviation of 0.0058 and a test one of 0.143 (Cell 6.2)
+- One fold is one case: the analyses of a single pick in Cell 6.2 describe that
+  pick only, and a change in the pick as small as a new seed erased their
+  findings, e.g., a correlation of +0.66 between training and test Sharpe that
+  fell to +0.11
 - Cost model: one linear cost per unit of turnover for every ETF; no bid-ask
   spread, market impact, or slippage; the volatility loss ignores the drift
   between rebalances
@@ -330,7 +363,8 @@
 - The 40% cap rules out 100% SPY and the 60/40 mix, which did better over
   2011-2025 with hindsight
 - One seed (0) for the picks of Parts 4-5 and for both bonuses; Part 6 repeats
-  the main run over 5 seeds
+  the main run over 5 seeds, and a single `NGOpt` run moves like a new seed even
+  when only the last digits of its losses change (Cell 6.1)
 
 # Comparison With Optuna and Ax
 
@@ -367,13 +401,19 @@
   2006-02-07 to 2025-12-31, in 15 folds
 - Fixed seeds: seed 0 for the main runs and the bonuses, seeds 0-4 for the
   robustness sweep, all through `param.random_state`
-- Checked: a run of the example notebook on an empty cache rebuilt all 1,024
-  cached files byte for byte, and printed the same numbers
-- Checked on a newer image: a clean rebuild on Dec 18 2026 installed `numpy`
-  2.5.5 and `pandas` 3.1.2, against 2.5.4 and 3.1.1 in
-  `docker_build.version.log`; on it, the unit tests pass, both notebooks print
-  the same numbers, and 5 optimizations rerun into an empty cache match their
-  cached files byte for byte
+- Checked for the submitted version: a run of the example notebook on an empty
+  cache rebuilt all 1,024 cached files of `data/fronts/` byte for byte, and
+  printed the same numbers
+- Checked on this branch, on the image rebuilt on Dec 18 2026 (`numpy` 2.5.5 and
+  `pandas` 3.1.2, against 2.5.4 and 3.1.1 in `docker_build.version.log`):
+  - The unit tests pass
+  - The example notebook, rebuilt on the full cache, prints the same numbers and
+    figures as the run that filled the empty cache
+  - 5 optimizations rerun into an empty cache match their cached files byte for
+    byte
+  - The API notebook prints the same numbers as with the submitted code
+  - With the submitted code, `data/fronts/` still reproduces the submitted
+    notebook
 
 # Course Claude Skills Used
 
@@ -400,12 +440,12 @@
 
 - Subdirs of the project:
 
-| Dir                                                                                                           | Description                                                            |
-| :------------------------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------- |
-| [`Docs/`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/Docs/)               | Project plan and the milestone tickets M01-M09                         |
-| [`data/`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/data/)               | Cached prices and T-bill rates (git-ignored), from Drive or a download |
-| [`data/fronts/`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/data/fronts/) | Cached history and front tables of every optimizer run (git-ignored)   |
-| [`test/`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/test/)               | Unit tests of `nevergrad_utils.py`, and the template's Docker test     |
+| Dir                                                                                                                                                   | Description                                                                         |
+| :---------------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------- |
+| [`Docs/`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/Docs/)                                                       | Project plan and the milestone tickets M01-M09                                      |
+| [`data/`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/data/)                                                       | Cached prices and T-bill rates (git-ignored), from Drive or a download              |
+| [`data/fronts_optimization_tweaks/`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/data/fronts_optimization_tweaks/) | Cached history and front tables of every optimizer run of this branch (git-ignored) |
+| [`test/`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/test/)                                                       | Unit tests of `nevergrad_utils.py`, and the template's Docker test                  |
 
 ## Description of Files
 
@@ -457,8 +497,9 @@
 
 ## Output Dir
 
-- The example notebook writes only to `data/fronts/`, through
-  `load_or_run_fronts()` and `fill_fronts_cache()`
+- The example notebook writes only to `data/fronts_optimization_tweaks/`, the
+  `FRONTS_DIR` of `nevergrad_utils.py`, through `load_or_run_fronts()` and
+  `fill_fronts_cache()`
   - A run whose two files exist is loaded, not run again
 - Each run writes two files named
   `<optimizer>[_<objective>]_budget<B>_cost<C>_seed<S>_<hash>_<part>.csv`
@@ -467,7 +508,7 @@
   - `<hash>` covers the training returns, the 40% cap, and the reference point
   - `<part>` is `history`, every candidate told, or `front`, the Pareto front
   ```text
-  data/fronts/
+  data/fronts_optimization_tweaks/
       NGOpt_budget10000_cost10_seed0_<hash>_front.csv
       NGOpt_budget10000_cost10_seed0_<hash>_history.csv
       NGOpt_cvar_budget10000_cost10_seed0_<hash>_front.csv
@@ -535,7 +576,7 @@
   - Read code: 20
   - Read tests: 40
 - `Mins` is the time to read a whole file top to bottom at the speed of its kind
-  - Total to read every file once: 732 mins, about 12 hours
+  - Total to read every file once: 748 mins, about 12 hours
 - The kinds come in this order: code, doc, test, data. Inside each kind, the
   rows are in reading order:
   - **Code**: bottom up in the import graph, then the entry points in run order
@@ -550,19 +591,19 @@
 | :--- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--- | -----: | ----: | :------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------- |
 | [ ]  | [`docker_name.sh`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/docker_name.sh)                                                                                                           | code |   `12` |   `1` | no      | [`docker_scripts.README.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/docker_scripts.README.md)                           | -                                                                                                                                             |
 | [ ]  | [`utils.sh`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/utils.sh)                                                                                                                       | code |  `797` |  `40` | no      | [`docker_scripts.README.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/docker_scripts.README.md)                           | -                                                                                                                                             |
-| [ ]  | [`nevergrad_utils.py`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/nevergrad_utils.py)                                                                                                   | code | `3886` | `195` | no      | [`README.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/README.md)                                                         | [`test/test_nevergrad_utils.py`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/test/test_nevergrad_utils.py) |
+| [ ]  | [`nevergrad_utils.py`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/nevergrad_utils.py)                                                                                                   | code | `3908` | `196` | no      | [`README.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/README.md)                                                         | [`test/test_nevergrad_utils.py`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/test/test_nevergrad_utils.py) |
 | [ ]  | [`docker_build.sh`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/docker_build.sh)                                                                                                         | code |   `40` |   `2` | no      | [`docker_scripts.README.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/docker_scripts.README.md)                           | -                                                                                                                                             |
 | [ ]  | [`version.sh`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/version.sh)                                                                                                                   | code |   `28` |   `2` | no      | [`docker_scripts.README.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/docker_scripts.README.md)                           | -                                                                                                                                             |
 | [ ]  | [`docker_jupyter.sh`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/docker_jupyter.sh)                                                                                                     | code |   `90` |   `5` | no      | [`docker_scripts.README.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/docker_scripts.README.md)                           | -                                                                                                                                             |
 | [ ]  | [`run_jupyter.sh`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/run_jupyter.sh)                                                                                                           | code |   `35` |   `2` | no      | [`docker_scripts.README.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/docker_scripts.README.md)                           | -                                                                                                                                             |
 | [ ]  | [`nevergrad.API.py`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/nevergrad.API.py)                                                                                                       | code |  `610` |  `31` | no      | [`README.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/README.md)                                                         | -                                                                                                                                             |
-| [ ]  | [`nevergrad.example.py`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/nevergrad.example.py)                                                                                               | code | `1939` |  `97` | no      | [`notebook_outline.nevergrad_example.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/notebook_outline.nevergrad_example.md) | -                                                                                                                                             |
+| [ ]  | [`nevergrad.example.py`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/nevergrad.example.py)                                                                                               | code | `2032` | `102` | no      | [`notebook_outline.nevergrad_example.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/notebook_outline.nevergrad_example.md) | -                                                                                                                                             |
 | [ ]  | [`docker_cmd.sh`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/docker_cmd.sh)                                                                                                             | code |   `52` |   `3` | no      | [`docker_scripts.README.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/docker_scripts.README.md)                           | -                                                                                                                                             |
 | [ ]  | [`docker_bash.sh`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/docker_bash.sh)                                                                                                           | code |   `38` |   `2` | no      | [`docker_scripts.README.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/docker_scripts.README.md)                           | -                                                                                                                                             |
 | [ ]  | [`docker_exec.sh`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/docker_exec.sh)                                                                                                           | code |   `25` |   `2` | no      | [`docker_scripts.README.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/docker_scripts.README.md)                           | -                                                                                                                                             |
 | [ ]  | [`docker_clean.sh`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/docker_clean.sh)                                                                                                         | code |   `26` |   `2` | no      | [`docker_scripts.README.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/docker_scripts.README.md)                           | -                                                                                                                                             |
 | [ ]  | [`docker_push.sh`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/docker_push.sh)                                                                                                           | code |   `25` |   `2` | no      | [`docker_scripts.README.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/docker_scripts.README.md)                           | -                                                                                                                                             |
-| [ ]  | [`README.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/README.md)                                                                                                                     | doc  |  `606` |  `21` | no      | -                                                                                                                                                               | -                                                                                                                                             |
+| [ ]  | [`README.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/README.md)                                                                                                                     | doc  |  `647` |  `22` | no      | -                                                                                                                                                               | -                                                                                                                                             |
 | [ ]  | [`in_60_mins.Nevergrad.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/in_60_mins.Nevergrad.md)                                                                                         | doc  |   `76` |   `3` | no      | -                                                                                                                                                               | -                                                                                                                                             |
 | [ ]  | [`Docs/PROJECT_PLAN.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/Docs/PROJECT_PLAN.md)                                                                                               | doc  |  `476` |  `16` | no      | -                                                                                                                                                               | -                                                                                                                                             |
 | [ ]  | [`Docs/M01_Repo_Issue_and_Template_Setup.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/Docs/M01_Repo_Issue_and_Template_Setup.md)                                                     | doc  |   `78` |   `3` | no      | -                                                                                                                                                               | -                                                                                                                                             |
@@ -574,7 +615,7 @@
 | [ ]  | [`Docs/M07_Bonuses_and_Documentation.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/Docs/M07_Bonuses_and_Documentation.md)                                                             | doc  |  `105` |   `4` | no      | -                                                                                                                                                               | -                                                                                                                                             |
 | [ ]  | [`Docs/M08_Documentation_and_Written_Report.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/Docs/M08_Documentation_and_Written_Report.md)                                               | doc  |   `87` |   `3` | no      | -                                                                                                                                                               | -                                                                                                                                             |
 | [ ]  | [`Docs/M09_Video_and_Final_Submission.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/Docs/M09_Video_and_Final_Submission.md)                                                           | doc  |   `84` |   `3` | no      | -                                                                                                                                                               | -                                                                                                                                             |
-| [ ]  | [`notebook_outline.nevergrad_example.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/notebook_outline.nevergrad_example.md)                                                             | doc  |  `877` |  `30` | no      | -                                                                                                                                                               | -                                                                                                                                             |
+| [ ]  | [`notebook_outline.nevergrad_example.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/notebook_outline.nevergrad_example.md)                                                             | doc  | `1141` |  `39` | no      | -                                                                                                                                                               | -                                                                                                                                             |
 | [ ]  | [`data_quality.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/data_quality.md)                                                                                                         | doc  |  `209` |   `7` | no      | -                                                                                                                                                               | -                                                                                                                                             |
 | [ ]  | [`docker_scripts.README.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/docker_scripts.README.md)                                                                                       | doc  |  `887` |  `30` | no      | -                                                                                                                                                               | -                                                                                                                                             |
 | [ ]  | [`test/__init__.py`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/test/__init__.py)                                                                                                       | test |    `0` |   `1` | no      | -                                                                                                                                                               | -                                                                                                                                             |
@@ -589,8 +630,8 @@
 | [ ]  | [`data_provenance.json`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/data_provenance.json)                                                                                               | data |   `21` |   `1` | no      | [`data_quality.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/data_quality.md)                                             | -                                                                                                                                             |
 | [ ]  | [`data_provenance_rf.json`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/data_provenance_rf.json)                                                                                         | data |    `6` |   `1` | no      | [`data_quality.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/data_quality.md)                                             | -                                                                                                                                             |
 | [ ]  | [`data_provenance_french.json`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/data_provenance_french.json)                                                                                 | data |    `6` |   `1` | no      | [`data_quality.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/data_quality.md)                                             | -                                                                                                                                             |
-| [ ]  | [`nevergrad.API.ipynb`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/nevergrad.API.ipynb)                                                                                                 | data | `1654` |   `-` | no      | [`README.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/README.md)                                                         | -                                                                                                                                             |
-| [ ]  | [`nevergrad.example.ipynb`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/nevergrad.example.ipynb)                                                                                         | data | `7668` |   `-` | no      | [`notebook_outline.nevergrad_example.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/notebook_outline.nevergrad_example.md) | -                                                                                                                                             |
+| [ ]  | [`nevergrad.API.ipynb`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/nevergrad.API.ipynb)                                                                                                 | data | `1639` |   `-` | no      | [`README.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/README.md)                                                         | -                                                                                                                                             |
+| [ ]  | [`nevergrad.example.ipynb`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/nevergrad.example.ipynb)                                                                                         | data | `7758` |   `-` | no      | [`notebook_outline.nevergrad_example.md`](/class_project/msml610/Fall2026/projects/UmdTask598_MSML610_Fall2026_Nevergrad/notebook_outline.nevergrad_example.md) | -                                                                                                                                             |
 
 - **Skipped**:
   - `docker_build.version.log`: a build log, see
