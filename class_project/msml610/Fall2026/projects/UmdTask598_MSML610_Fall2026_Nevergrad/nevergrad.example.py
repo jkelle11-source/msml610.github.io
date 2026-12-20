@@ -314,11 +314,18 @@ display(turnover_table.round(4))
 # rebal_freq, cost_bps, initial_weights)`
 # - Flags the first trading day of each month, quarter, or year with
 #   `get_rebalance_days()`
-# - On each flagged day, measures the turnover $\sum_i |w_i^{target} - w_i|$
-#   with `compute_turnover()`, then resets the weights to target
-# - Earns the day's gross return $w \cdot r$, minus `cost_bps` / 10,000 times the
-#   turnover
-# - Lets the weights drift: $w \leftarrow w (1 + r) / (1 + w \cdot r)$
+# - Splits the days into stretches that each start on a flagged day: within a
+#   stretch nothing trades, so each ETF's holding grows by the product of
+#   $(1 + r)$ since the stretch began, and the portfolio is worth their sum
+# - Takes the day's gross return from the change in that value, and the
+#   drifted weights as each holding over the value: the same as updating
+#   $w \leftarrow w (1 + r) / (1 + w \cdot r)$ day by day
+# - On each flagged day, charges `cost_bps` / 10,000 times the turnover
+#   $\sum_i |w_i^{target} - w_i|$, measured from the drifted weights of the day
+#   before
+# - Computes all the days at once with NumPy, without a loop over the days: it
+#   agrees with a day-by-day loop to within $10^{-14}$, and runs about 10 times
+#   faster
 
 # %%
 hintros.print_obj_info(utils.simulate_portfolio)
@@ -589,9 +596,12 @@ display(loss_table.round(4))
 
 # %% [markdown]
 # **Implementation** `utils.portfolio_losses(weights, rebal_freq,
-# train_returns, cost_bps)`
+# train_returns, cost_bps, sigma)`
 # - Computes the volatility as $\sqrt{w^T \Sigma w} \cdot \sqrt{252}$, from the
 #   daily covariance $\Sigma$ of the training window
+# - Accepts `sigma`, the covariance already annualized: it depends only on the
+#   training window, so `run_optimizer()` computes it once per run and passes
+#   it to all 10,000 evaluations; without it, the function computes its own
 # - Computes the net return as the yearly mean of the net daily returns of
 #   `simulate_portfolio()`, at the portfolio's own frequency and cost
 # - Returns `[volatility, -net_return]`: Nevergrad minimizes every loss, so the
@@ -759,12 +769,16 @@ print(f"Candidates over the cap: {(main_history[tickers].max(axis = 1) > utils.M
 # - Read the plot
 #   - Observe the front as the upper-left edge of the gray cloud: for each
 #     volatility, the highest net return any candidate reached
-#   - Observe 81 of its 86 points quarterly, though the candidates tried
-#     quarterly only 4,645 times in 10,000
+#   - Observe 482 of its 484 points quarterly, and the other 2, at the lowest
+#     volatilities, monthly
+#   - Observe in the comments that 6,659 of the 10,000 candidates were
+#     quarterly, twice the 3,301 of `RandomSearch`, which draws them at random:
+#     the search moved toward the frequency that pays
 # - Read the budget table
-#   - Observe the front fill in, 30, 48, then 86 points, while its hypervolume
-#     grows by only +1.2% and +1.6% per step: far less than the about 8% by
-#     which `NGOpt` beats `RandomSearch` in this fold (Cell 4.3)
+#   - Observe the front fill in, 57, 222, then 484 points, while its
+#     hypervolume grows by +2.7%, then only +0.3%: the front settles by 10,000
+#     evaluations, and its last step is far smaller than the 8.6% by which
+#     `NGOpt` beats `RandomSearch` in this fold (Cell 4.3)
 # - Read the comments
 #   - Observe no candidate over the cap: the cheap constraint of Cell 3.3
 #     rejects them inside `ask()`, before any simulation
@@ -775,8 +789,9 @@ print(f"Candidates over the cap: {(main_history[tickers].max(axis = 1) > utils.M
 # - Tells the reference point `REFERENCE_LOSSES` first, with
 #   `ng.p.MultiobjectiveReference()`: the worst corner the hypervolume counts
 #   from
-# - Loops `ask()`, decodes the candidate with `to_weights()`, computes
-#   `portfolio_losses()`, and calls `tell()` with the list of two losses; with
+# - Computes the annualized training covariance once, then loops `ask()`,
+#   decodes the candidate with `to_weights()`, computes `portfolio_losses()`
+#   with that covariance, and calls `tell()` with the list of two losses; with
 #   two losses, `NGOpt` runs differential evolution (DE)
 # - Returns every candidate and `pareto_front()`, both as tables
 # - `load_or_run_fronts()` caches both tables on disk, under a name that holds
@@ -841,26 +856,35 @@ print(f"NGOpt has the larger hypervolume in {wins} of {len(hypervolumes)} folds.
 # %% [markdown]
 # **Guided usage**
 # - Set `test_year` to `2023`
-#   - Observe the 86 `NGOpt` points above the 25 `RandomSearch` points at every
-#     volatility both reach, by 0.7 to 1.9 points of yearly net return: a
-#     hypervolume of 0.0636 against 0.0589, 8.1% more
+#   - Observe the 484 `NGOpt` points above the 25 `RandomSearch` points at
+#     every volatility both reach, by 0.7 to 2.0 points of yearly net return: a
+#     hypervolume of 0.0639 against 0.0589, 8.6% more
 # - Read the bars
-#   - Observe `NGOpt` ahead in all 15 folds, by 2.4% (2020) to 9.7% (2025), 5.5%
+#   - Observe `NGOpt` ahead in all 15 folds, by 0.2% (2011) to 8.6% (2023), 5.2%
 #     on average: a clear edge, but a modest one, since both fronts share most
 #     of the area
-# - Set `test_year` to `2014`
-#   - Observe one `RandomSearch` point above the `NGOpt` front, at 20.2%
-#     volatility, by 0.31 points: with one in 2012, the only such points in the
-#     15 folds, and `NGOpt` still covers 4.9% more area
+# - Set `test_year` to `2011`
+#   - Observe one `RandomSearch` point above the `NGOpt` front, at 21.8%
+#     volatility, by 0.80 points: no `NGOpt` candidate earned more than 14.4% a
+#     year, against 15.2% for that point, so `NGOpt`'s front stops at 19.6%
+#     volatility, and its lead shrinks to 0.2%, the closest fold
+#   - Such points also appear in 2014 (two), 2018, and 2019, by at most 0.15
+#     points, and `NGOpt` still covers more area in each fold
 # - Compare the point counts
-#   - Observe 86 against 25 here, and a median of 122 against 22 over the folds:
+#   - Observe 484 against 25 here, and a median of 95 against 22 over the folds:
 #     the count keeps growing with the budget while the area settles, so the
 #     area decides which front is better
 # - Keep the scope in mind
-#   - These runs use one seed on the cached prices; re-downloading them moves
-#     daily returns by at most 0.0003%, yet at 1,000 evaluations the 2025 fold
-#     flips to `RandomSearch` (not at 10,000), so Part 6 repeats the comparison
-#     over 5 seeds
+#   - These runs use one seed, and DE is sensitive to tiny changes: the
+#     simulator of Cell 2.1 replaced a day-by-day loop, which moved the losses
+#     by less than $10^{-13}$. `RandomSearch`, whose candidates come from the
+#     seed alone, evaluated exactly the same candidates in all 255 of its cached
+#     runs, while every `NGOpt` run took another path, after 38 candidates on
+#     average, since DE builds its next candidates from the losses it has
+#     seen. In this fold, the front went from 86 points and a hypervolume of
+#     0.0636 to 484 points and 0.0639
+#   - So one run is one draw among many: Part 6 repeats the comparison over 5
+#     seeds
 
 # %% [markdown]
 # **Implementation** `utils.hypervolume_2d(front, reference)`
@@ -918,11 +942,13 @@ display((100 * gap_table).round(2))
 # %% [markdown]
 # **Guided usage**
 # - Read the gap table
-#   - Observe a mean gap of 0.19 points for `NGOpt` against 1.31 for
-#     `RandomSearch`, and largest gaps of 1.10 and 1.94
+#   - Observe a mean gap of 0.04 points for `NGOpt` against 1.31 for
+#     `RandomSearch`, and largest gaps of 0.75 and 1.94
 # - Look at the low-volatility end of the plot
 #   - Observe the largest gaps there: the frontier is steep, so a small excess
 #     of volatility costs a lot of return
+#   - Observe `NGOpt` on the frontier everywhere else: for the two thirds of
+#     its points with the highest volatility, the gap stays below 0.1 points
 # - What it checks: the search over weights, one training window at a time
 # - What it does not check: trading costs, the rebalancing choice, and the
 #   test years
@@ -1004,22 +1030,23 @@ print(f"Year-start trade from the previous holdings: turnover {start_trade:.2f}.
 # %% [markdown]
 # **Guided usage**
 # - Set `test_year` to `2023`
-#   - Observe the star at 12.6% volatility and 9.3% net return, a training
-#     Sharpe of 0.65: 40% GLD, 34% DBC, and 24% SPY, with almost no bonds, since
+#   - Observe the star at 12.8% volatility and 9.5% net return, a training
+#     Sharpe of 0.65: 40% GLD, 31% DBC, and 29% SPY, with almost no bonds, since
 #     the 2018-2022 window ends with the 2022 bond fall
-#   - Observe the colors near the star: the 17 points between 11.5% and 13.2%
-#     volatility are all within 0.007 of the best Sharpe, so the top of the
-#     front is flat and a small change in the data can move the pick
+#   - Observe the colors near the star: 185 of the 484 points are within 0.007
+#     of the best Sharpe, all between 11.6% and 13.3% volatility, so the top of
+#     the front is flat and a small change in the data or the search can move
+#     the pick
 # - Set `test_year` to `2022`
-#   - Observe a bond-heavy pick (40% IEF, 35% SPY, 16% TLT): switching from it
-#     to the 2023 pick trades a turnover of 1.29, the largest year-start trade
+#   - Observe a bond-heavy pick (37% IEF, 31% SPY, 19% TLT): switching from it
+#     to the 2023 pick trades a turnover of 1.15, the largest year-start trade
 #     of the 15 years
 # - Scan the `train_sharpe` column
-#   - Observe values from 0.65 (2023) to 1.91 (2015), 1.22 on average: Cell 5.2
+#   - Observe values from 0.65 (2023) to 1.94 (2015), 1.22 on average: Cell 5.2
 #     compares them with what each pick earned in its test year
 # - Scan the `rebal` column
-#   - Observe all three frequencies chosen: quarterly 6 times, monthly 5, annual
-#     4
+#   - Observe all three frequencies chosen: annual 8 times, quarterly 5, monthly
+#     2
 
 # %% [markdown]
 # **Implementation** `utils.select_max_sharpe(front, train_returns, rf_train,
@@ -1088,29 +1115,35 @@ print(f"NGOpt has the highest Sharpe in {wins} of {len(sharpes)} test years.")
 # %% [markdown]
 # **Guided usage**
 # - Read the `mean` row
-#   - Observe `NGOpt` at a Sharpe of 0.97, against 0.69 for equal weight and
-#     0.77 for min variance, and a cumulative return of 7.9% a year against
+#   - Observe `NGOpt` at a Sharpe of 0.997, against 0.689 for equal weight and
+#     0.769 for min variance, and a cumulative return of 7.9% a year against
 #     6.1% and 4.1%
 #   - Observe its maximum drawdown, -7.2%, between min variance (-4.8%) and
-#     equal weight (-8.4%), and its turnover, 0.58 a year, about twice equal
+#     equal weight (-8.4%), and its turnover, 0.53 a year, nearly twice equal
 #     weight's 0.28
 # - Count the years
 #   - Observe `NGOpt` with the highest Sharpe in 7 of 15 years (2014, 2015,
-#     2017-2019, 2024, 2025) and the lowest in 4 (2012, 2013, 2016, 2022)
+#     2017, 2019, 2023-2025) and the lowest in 2 (2012, 2013)
+#   - If the three strategies were equally good, each would be best in about 5
+#     of 15 years, and 7 or more would still happen 20% of the time: the count
+#     alone is not evidence
 # - Read the training-against-test table
-#   - Observe the `NGOpt` Sharpe fall from 1.22 on its training windows to 0.97
-#     on its test years, while equal weight rises from 0.51 to 0.69: equal
+#   - Observe the `NGOpt` Sharpe fall from 1.22 on its training windows to
+#     0.997 on its test years, while equal weight rises from 0.51 to 0.69: equal
 #     weight selects nothing, so it has no selection optimism to lose
-#   - Observe the `NGOpt` turnover rise from 0.15 to 0.58 a year: the
+#   - Observe the `NGOpt` turnover rise from 0.11 to 0.53 a year: the
 #     year-start switch to a new pick, which the training objective never sees;
-#     at 10 basis points the extra 0.43 costs about 0.04% a year
+#     at 10 basis points the extra 0.42 costs about 0.04% a year
 # - Look at 2022
-#   - Observe all three strategies lose, with `NGOpt` worst on both Sharpe
-#     (-1.61) and drawdown (-21.8%)
+#   - Observe all three strategies lose: `NGOpt` falls deepest, -20.6% against
+#     -20.4% for equal weight, while min variance has the lowest Sharpe (-1.59,
+#     against -1.55 for `NGOpt`)
 # - Keep the scale in mind
-#   - The test-year Sharpe of `NGOpt` ranges from -1.61 to 3.08, so a 0.2-0.3
-#     lead in the mean of 15 years, with one seed, is a weak signal: Part 6
-#     repeats the comparison over 5 seeds and 3 cost levels
+#   - The test-year Sharpe of `NGOpt` ranges from -1.55 to 3.20, so a 0.2-0.3
+#     lead in the mean of 15 years, with one seed, is a weak signal: compared
+#     year by year, the lead over min variance, +0.23, is 1.1 standard errors,
+#     and the lead over equal weight, +0.31, is 1.7
+#   - Part 6 repeats the comparison over 5 seeds and 3 cost levels
 
 # %% [markdown]
 # **Implementation** `utils.evaluate_out_of_sample(returns, rf_monthly,
@@ -1137,10 +1170,10 @@ hintros.print_obj_info(utils.evaluate_out_of_sample)
 # - Summarize the growth with the compound annual growth rate (CAGR)
 #   - It is the one steady yearly return that turns <span>&#36;</span>1 into the
 #     same final wealth: $\text{CAGR} = W_{\text{final}}^{1 / \text{years}} - 1$
-#   - E.g., `NGOpt` turns <span>&#36;</span>1 into <span>&#36;</span>2.85 in
+#   - E.g., `NGOpt` turns <span>&#36;</span>1 into <span>&#36;</span>2.86 in
 #     3,772 trading days, or 14.97 years of 252 days:
-#     $2.85^{1 / 14.97} - 1 = 7.25\%$ a year
-#   - It is lower than the 7.90% mean of the yearly returns of Cell 5.2,
+#     $2.86^{1 / 14.97} - 1 = 7.27\%$ a year
+#   - It is lower than the 7.88% mean of the yearly returns of Cell 5.2,
 #     because a loss needs a larger gain to recover: -20% then +20% leaves
 #     <span>&#36;</span>0.96, not <span>&#36;</span>1
 #   - So the more the yearly returns swing, the further CAGR falls below their
@@ -1180,31 +1213,31 @@ for name, row in path_table.iterrows():
 # **Guided usage**
 # - Look at 2022
 #   - Observe all three strategies bottom on the same day, 2022-10-20: `NGOpt`
-#     at -21.9%, equal weight at -20.6%, and min variance at -17.1%, as stocks
+#     at -20.7%, equal weight at -20.6%, and min variance at -17.1%, as stocks
 #     and bonds fell together
-#   - Observe the recoveries: `NGOpt` back at its peak in 18 months
-#     (2024-04-11), equal weight in 21 (2024-07-12), and min variance in 36
+#   - Observe the recoveries: `NGOpt` back at its peak in 17 months
+#     (2024-04-02), equal weight in 21 (2024-07-12), and min variance in 36
 #     (2025-10-24): the shallowest fall took the longest, as the bond-heavy
 #     min variance fell again to -16.6% in October 2023
-#   - Observe `NGOpt` at -21.9% here, against -21.8% in the 2022 row of Cell
+#   - Observe `NGOpt` at -20.7% here, against -20.6% in the 2022 row of Cell
 #     5.2: here the fall counts from the 2021-12-27 peak, while each year of
 #     Cell 5.2 starts from its own January 1
 # - Look at March 2020
-#   - Observe equal weight fall 20.2%, almost as far as in 2022, against 16.1%
+#   - Observe equal weight fall 20.2%, almost as far as in 2022, against 16.9%
 #     for `NGOpt` and 7.5% for min variance
 # - Compare the final values
-#   - Observe `NGOpt` highest at <span>&#36;</span>2.85: the strategy with the
-#     best mean Sharpe (0.97) also ends highest
+#   - Observe `NGOpt` highest at <span>&#36;</span>2.86: the strategy with the
+#     best mean Sharpe (0.997) also ends highest
 #   - Observe min variance lowest at <span>&#36;</span>1.77, below equal
 #     weight's <span>&#36;</span>2.29, despite its higher mean Sharpe (0.77
 #     against 0.69): Sharpe divides the excess return by the risk, so a calm
 #     portfolio can score well and still grow slowly
 # - Compare `cagr` with `mean_yearly_return`
-#   - Observe 7.25% against 7.90% for `NGOpt`, 5.70% against 6.10% for equal
+#   - Observe 7.27% against 7.88% for `NGOpt`, 5.70% against 6.10% for equal
 #     weight, and 3.89% against 4.09% for min variance
 #   - Observe the gap grow with the swings: the yearly returns have standard
-#     deviations of 12.2%, 9.5%, and 6.7%, and half their variances (0.75, 0.45,
-#     and 0.22 points) are close to the gaps (0.65, 0.40, and 0.20)
+#     deviations of 11.9%, 9.5%, and 6.7%, and half their variances (0.71, 0.45,
+#     and 0.22 points) are close to the gaps (0.62, 0.40, and 0.20)
 
 # %% [markdown]
 # **Implementation** `utils.compound_annual_growth_rate(net)`
@@ -1282,20 +1315,21 @@ print(f"60/40 reset to its weights each January 1: $1 becomes ${reset['final_wea
 # **Guided usage**
 # - Compare the final values
 #   - Observe 100% SPY at <span>&#36;</span>7.09 (14.0% a year) and 60/40 at
-#     <span>&#36;</span>4.82 (11.1%), against <span>&#36;</span>2.85 (7.3%) for
-#     `NGOpt`, with a turnover of 0 against 0.58 a year
-#   - Observe both mean Sharpe ratios above that of `NGOpt`: 1.09 and 1.19
-#     against 0.97
+#     <span>&#36;</span>4.82 (11.1%), against <span>&#36;</span>2.86 (7.3%) for
+#     `NGOpt`, with a turnover of 0 against 0.53 a year
+#   - Observe both mean Sharpe ratios above that of `NGOpt`: 1.094 and 1.188
+#     against 0.997
 # - Compare the drawdowns
 #   - Observe the worst falls of the benchmarks in March 2020, -33.7% and -24.5%
-#     to 2020-03-23, against -21.9% for `NGOpt` in 2022; within single years,
-#     `NGOpt` falls less than SPY in 13 of 15 years and less than 60/40 in 10
+#     to 2020-03-23, against -20.7% for `NGOpt` in 2022; within single years,
+#     `NGOpt` falls less than SPY in 14 of 15 years and less than 60/40 in 12
 #   - Observe how fast the benchmarks recovered: back at their peaks by
-#     2020-08-10 and 2020-07-22, within 5 months, while `NGOpt` took 18 months
+#     2020-08-10 and 2020-07-22, within 5 months, while `NGOpt` took 17 months
 #     after 2022
 # - Count the years
-#   - Observe `NGOpt` with the highest Sharpe of the three in 5 of 15 years
-#     (2011, 2014, 2019, 2020, 2025)
+#   - Observe `NGOpt` with the highest Sharpe of the three in 7 of 15 years
+#     (2011, 2014, 2016, 2017, 2019, 2020, 2025): as in Cell 5.2, three equally
+#     good strategies would give 7 or more 20% of the time
 # - Keep the hindsight in mind
 #   - SPY grew 14.0% a year over 2011-2025, the best of the nine ETFs, but only
 #     2.0% a year over 2006-2010, the training window of 2011, 8th of nine:
@@ -1309,7 +1343,8 @@ print(f"60/40 reset to its weights each January 1: $1 becomes ${reset['final_wea
 #   comment
 #   - With annual rebalancing instead of never, the same selector ends at
 #     <span>&#36;</span>3.90, with a mean Sharpe of 1.18 and a worst drawdown of
-#     -21.4%: it beats `NGOpt` on all three
+#     -21.4%: it beats `NGOpt` on wealth and Sharpe, while its worst fall is
+#     0.7 points deeper than the -20.7% of `NGOpt`
 
 # %% [markdown]
 # **Implementation** `utils.get_passive_selectors()`
@@ -1356,8 +1391,9 @@ hintros.print_obj_info(utils.get_passive_selectors)
 #   - `seeds` and `costs` of the sweep, for `NGOpt` and `RandomSearch` at
 #     10,000 evaluations; the baselines of Cell 2.3 run once per cost, since
 #     they have no seed
-#   - On a fresh clone, the first run computes 450 optimizations in parallel
-#     processes, about an hour; then the cache brings it to about 3 minutes
+#   - On a fresh clone, the first run computes the 420 optimizations that Part
+#     4 did not, in parallel processes: 26 minutes here; then the cache brings
+#     it to about 20 seconds
 #
 # - Panels
 #   - `Robustness table`: the mean Sharpe over the 15 test years, as mean
@@ -1412,33 +1448,50 @@ for cost, rows in robustness.groupby(level = "cost_bps"):
 # %% [markdown]
 # **Guided usage**
 # - Read the `NGOpt` column
-#   - Observe 0.998 $\pm$ 0.019 at 0 basis points, 0.985 $\pm$ 0.013 at 10,
-#     and 0.987 $\pm$ 0.024 at 25: the 0.969 of Cell 5.2 (seed 0 at 10 basis
-#     points) was the lowest of the five seeds
-#   - Observe every seed above both baselines at every cost: the lead over min
-#     variance, 0.22 at each cost, is 9 to 16 seed standard deviations, so it
-#     is not a lucky seed
+#   - Observe 0.999 $\pm$ 0.039 at 0 basis points, 0.982 $\pm$ 0.013 at 10,
+#     and 0.972 $\pm$ 0.013 at 25: the 0.997 of Cell 5.2 (seed 0 at 10 basis
+#     points) is the highest of the five seeds
+#   - Observe every seed above both baselines at every cost, even the lowest
+#     dot, seed 2 at 0 basis points (0.937): the lead over min variance, 0.21
+#     to 0.23, is not a lucky seed
+#   - Observe the comments count that lead as 6 to 17 seed standard
+#     deviations: a standard deviation from 5 seeds is itself rough, e.g., at 0
+#     basis points the one low seed doubles it, from 0.020 to 0.039, so
+#     "every seed above both baselines" is the sturdier statement
 # - Compare `RandomSearch`
 #   - Observe it below `NGOpt` with the same seed, for every seed and cost,
-#     with about twice the spread across seeds (0.037 to 0.042)
+#     with about three times the spread across seeds at 10 and 25 basis points
+#     (0.038 and 0.042, against 0.013), and about the same at 0 (0.037 against
+#     0.039)
 #   - Observe the `NGOpt` front larger in 223 of 225 comparisons: the two
-#     exceptions are seed 0 in 2022, at 0 and at 25 basis points, so the 15 of
-#     15 of Cell 4.3 holds for 13 of the 15 (cost, seed) runs
+#     exceptions are seed 1, in 2022 at 0 basis points and in 2020 at 10, so
+#     the 15 of 15 of Cell 4.3 holds for 13 of the 15 (cost, seed) runs
 # - Compare the slopes from 0 to 25 basis points
-#   - Observe the baselines and `NGOpt` lose about 0.01 and `RandomSearch`
-#     about 0.02: the drops of the baselines are exact, since they have no
-#     seed
-#   - Observe both drops of the optimizers below the noise of comparing two
-#     5-seed means: $\sqrt{0.019^2 / 5 + 0.024^2 / 5} = 0.014$ for `NGOpt`
-#     and 0.025 for `RandomSearch`, too small to measure with 5 seeds
-#   - Observe the turnover of `NGOpt` stay between 0.54 and 0.59 a year at
-#     every cost: at 25 basis points, trading 0.6 of the portfolio a year
-#     costs 0.15% a year, too little to change what the search picks
+#   - Observe the baselines lose about 0.01, `RandomSearch` 0.02, and `NGOpt`
+#     0.03: the drops of the baselines are exact, since they have no seed
+#   - Observe the drops of the optimizers against the noise of comparing two
+#     5-seed means: $\sqrt{0.039^2 / 5 + 0.013^2 / 5} = 0.018$ for `NGOpt`,
+#     whose drop is 1.5 times that, and 0.025 for `RandomSearch`, above its
+#     drop: neither is clearly measurable with 5 seeds
+#   - Observe the turnover of `NGOpt` stay between 0.54 and 0.58 a year at
+#     every cost: at 25 basis points, trading about 0.54 of the portfolio a
+#     year costs about 0.14% a year, too little to change what the search
+#     picks; its slight fall with the cost, from 0.575 to 0.542, is 1.4 times
+#     the same kind of noise (0.024), so it is not measurable either
 # - Read the comments
-#   - Observe the lead over min variance, 0.22, at about 1 standard error of
-#     the test years (0.21), with `NGOpt` ahead in only 9 of 15: the sweep
-#     rules out a lucky seed, not lucky years, which only more test years
-#     could
+#   - Observe the lead over min variance, 0.21 to 0.23, at about 1 standard
+#     error of the test years (0.21 to 0.22), with `NGOpt` ahead in only 8 to
+#     10 of 15: the sweep rules out a lucky seed, not lucky years, which only
+#     more test years could
+# - See what a tiny change does to one run
+#   - With the day-by-day simulator that Cell 2.1 replaced, seed 0 at 10 basis
+#     points had a mean Sharpe of 0.969, the lowest of the five seeds; now it
+#     has 0.997, the highest. The move, 0.028, is 1.5 times the 0.019 expected
+#     between two independent seeds ($\sqrt{2} \times 0.013$): a change of
+#     less than $10^{-13}$ in the losses acted like a new seed, while
+#     `RandomSearch` and the baselines kept the same numbers
+#   - So a single run of `NGOpt` is one draw: the seed spread of this cell, not
+#     the run of Cell 5.2, measures how much to trust it
 
 # %% [markdown]
 # **Implementation** `utils.run_robustness_sweep(returns, rf_monthly, seeds,
@@ -1537,42 +1590,58 @@ print(f"Of the {len(near)} variants within 0.003 of the pick's training Sharpe, 
 # - Read the two left panels: each nudge trades risk against return
 #   - Observe SPY and DBC raise both the volatility and the net return, and
 #     GLD and the bonds lower both: adding an ETF raises the return when its
-#     own return beats the portfolio's 9.3%, and raises the volatility when
-#     its marginal contribution to risk beats the portfolio's 12.6%
+#     own return beats the portfolio's 9.5%, and raises the volatility when
+#     its marginal contribution to risk beats the portfolio's 12.8%
 #   - Observe TLT, more volatile alone (16.2%) than the portfolio, lower the
-#     volatility by 0.62 points: its slope in the table, -0.136, is its
-#     marginal contribution to risk minus the portfolio's 12.6%, so that
-#     contribution is -1.0%: TLT barely moves with the portfolio
+#     volatility by 0.65 points: its slope in the table, -0.142, is its
+#     marginal contribution to risk minus the portfolio's 12.8%, so that
+#     contribution is -1.4%: TLT moves slightly against the portfolio
 #   - Observe EFA, EEM, and VNQ add risk and lose return: a bad direction,
-#     which is why the pick holds almost none of them
-#   - Observe the hatched GLD bar: 5 more points of GLD give 42.7%, above the
+#     which is why the pick holds none of them
+#   - Observe the hatched GLD bar: 5 more points of GLD give 42.8%, above the
 #     40% cap
 # - Read the comments
-#   - Observe the only nudges that improve both losses: removing the last
-#     0.07% of EFA, 0.01% of EEM, and 0.02% of VNQ, by at most 0.0045 points
-#     of return: the softmax of `to_weights()` can bring a weight close to 0,
-#     never to 0
+#   - Observe no nudge that improves both losses: every 5-point move trades
+#     one loss against the other, as expected near the true front; the
+#     softmax of `to_weights()` still leaves crumbs, e.g., 0.02% of IEF, since
+#     it can bring a weight close to 0, never to 0
 # - Read the right panel
-#   - Observe the slopes of the held SPY (+0.029) and DBC (-0.053) differ: at
-#     the exact best training Sharpe they would be equal, so moving 1 point
-#     from DBC to SPY would gain about 0.01 x 0.082 = 0.0008, a flat top
+#   - Observe the slopes of the held SPY (-0.028) and DBC (-0.029) nearly
+#     equal: at the exact best training Sharpe they would be equal, so moving
+#     1 point from DBC to SPY would gain only about 0.01 x 0.002 = 0.00002, a
+#     flat top
 #   - Observe GLD's positive slope at the cap and the negative slopes of the
-#     ETFs held near 0, EEM steepest at -0.82: both limits are binding
+#     ETFs held near 0, EEM steepest at -0.85: both limits are binding
 # - Read the left panel of the random variants
 #   - Observe a vertical band: the training Sharpe varies by a standard
-#     deviation of 0.006, the test Sharpe by 0.140, over 20 times more
-#   - Observe the picks of the other seeds inside the band: training Sharpes
-#     from 0.648 to 0.651, test Sharpes from 0.51 to 0.77, the kind of spread
+#     deviation of 0.006, the test Sharpe by 0.143, about 25 times more
+#   - Observe the picks of the five seeds inside the band: training Sharpes
+#     from 0.644 to 0.652, test Sharpes from 0.60 to 0.66, the kind of spread
 #     behind the error bars of Cell 6.1
-# - Read the right panel, with the training axis zoomed 26 times
-#   - Observe the cloud rise to the right (correlation +0.66): in this fold,
-#     variants that did better on the training window also tended to do
-#     better in 2023
-#   - Observe the pick at the bottom of the right edge: of the 246 variants
-#     within 0.003 of its training Sharpe, 74% did better in 2023 (0.41 to
-#     0.86), and so did all four other seeds: the pick was an unlucky near-tie
-#   - Observe the 298 variants over the 40% cap: a mean test Sharpe of 0.478,
-#     against 0.534 for the 202 within it
+# - Read the right panel, with the training axis zoomed 28 times
+#   - Observe almost no rise to the right (correlation +0.11): in this fold, a
+#     variant's training Sharpe says little about its Sharpe in 2023
+#   - Observe the variants over the 40% cap crowd the right edge: the top 10%
+#     by training Sharpe are all over the cap, against 52% of all variants,
+#     since more GLD raises the training Sharpe (its slope is positive), which
+#     is exactly what the cap forbids
+#   - Observe the pick in the middle of the right edge: of the 270 variants
+#     within 0.003 of its training Sharpe, 52% did better in 2023 (0.45 to
+#     0.91), and the four other seeds all did worse: among near-ties, the test
+#     year is a coin flip
+#   - Observe the 261 variants over the cap at a mean test Sharpe of 0.648,
+#     against 0.639 for the 239 within it: a difference of 0.008, with a
+#     standard error of 0.013, so no sign that the cap helps or hurts in 2023
+# - Keep the scope in mind
+#   - The variants are 500 draws around one pick in one year, so their means
+#     and correlations describe that pick only. With the day-by-day simulator
+#     that Cell 2.1 replaced, the 2023 pick differed (24% SPY, 34% DBC), and
+#     the same panels showed a correlation of +0.66, 74% of the near-ties
+#     above the pick, and the variants within the cap ahead by 0.056 (0.534
+#     against 0.478), 4.7 standard errors
+#   - A change in the pick as small as a new seed erased all three: however
+#     many variants it draws, an analysis of one fold cannot support a general
+#     claim
 
 # %% [markdown]
 # **Implementation** `utils.get_weight_sensitivity(train_returns, weights,
@@ -1690,39 +1759,51 @@ print(f"RandomSearch picks the same portfolio by Sharpe from both of its fronts 
 # %% [markdown]
 # **Guided usage**
 # - Read the two left panels
-#   - Observe the two fronts on top of each other, by either risk: the CVaR
-#     moves almost in step with the volatility, so both losses rank
-#     portfolios nearly alike
-#   - Observe, in the comments, each front larger by its own risk in only 8
-#     (volatility) and 7 (CVaR) of 15 folds; measured by CVaR, the CVaR
-#     front's lead runs from -5.4% to +3.4%: no consistent winner
+#   - Observe the two fronts close together, by either risk: the CVaR moves
+#     almost in step with the volatility, so both losses rank portfolios
+#     nearly alike; in 2023 the volatility front even sits slightly above the
+#     CVaR front when both are scored by CVaR
+#   - Observe, in the comments, each front larger by its own risk in 8 of 15
+#     folds: the counts add to 16 because they are two contests, and in 2016
+#     each front wins its own. Measured by CVaR, the CVaR front's lead runs
+#     from -3.2% to +3.8%: no consistent winner
+#   - In the other 14 folds, one front wins by both risks, the volatility front
+#     in 7 and the CVaR front in 7: the fronts differ by how far each search
+#     went, not by the risk it optimized
 # - Read the weights panel and the table of 2023 picks
-#   - Observe the CVaR-ratio pick hold less DBC (21.1% against 34.0%), and
-#     more SPY (34.5% against 24.4%) and IEF (4.6% against 0.5%)
+#   - Observe the CVaR-ratio pick hold less DBC (18.5% against 30.6%), and
+#     more SPY (34.5% against 29.4%), IEF (3.6% against 0.0%), and LQD (4.0%
+#     against 0.0%)
 # - Read the comments on the mean weights and on SPY's worst days
-#   - Observe the CVaR picks move from corporate bonds (LQD, 15.1% to 11.4%)
-#     and commodities (DBC, 5.0% to 3.5%) to government bonds (IEF, 25.6% to
-#     28.5%), with about as much in bonds overall
+#   - Observe the CVaR picks move from corporate bonds (LQD, 15.3% to 13.4%)
+#     and commodities (DBC, 5.4% to 3.1%) to government bonds (IEF, 25.9% to
+#     29.2%, and TLT, 8.7% to 9.9%), with 2.6 points more in bonds overall
 #   - Observe why: on SPY's worst 5% of days, TLT gained 0.89% and IEF 0.42% on
 #     average, while LQD lost 0.15% and DBC 1.41%. The tail of a mix depends on
 #     what its parts do on the same bad days, which no single ETF's CVaR shows
 # - Read the out-of-sample table
-#   - Observe the test-year CVaR unchanged at 1.1% a day for all three picks:
-#     a smaller tail on the training window did not carry over; min variance,
-#     the lowest-risk baseline, has the smallest tail, 0.69% a day
-#   - Observe Sharpe ratios of 0.969, 0.997, and 1.014, and in the comments the
-#     lead of the CVaR-ratio pick: +0.045 with a standard error of 0.029 over
-#     the 15 years, about half of it from 2023 alone. Too small to tell from
-#     noise, and seed 0 was the lowest of the five seeds of Cell 6.1, while
-#     the CVaR runs have one seed
+#   - Observe the test-year CVaR at 1.1% a day for all three picks: a smaller
+#     tail on the training window did not carry over; min variance, the
+#     lowest-risk baseline, has the smallest tail, 0.69% a day
+#   - Observe Sharpe ratios of 0.997, 1.018, and 1.050, and in the comments the
+#     lead of the CVaR-ratio pick: +0.053 with a standard error of 0.034 over
+#     the 15 years, over a third of it from 2023 alone
+#   - Observe the CVaR-ratio pick ahead in 12 of 15 years: on its own, a sign
+#     test would call that unlikely by chance (3.5%), but the mean lead is
+#     only 1.5 standard errors, the bonus makes several such comparisons, and
+#     with the day-by-day simulator that Cell 2.1 replaced, the same
+#     comparison gave +0.045 and 10 of 15
+#   - The volatility pick here is the best of the five seeds of Cell 6.1, so
+#     the lead is not an unlucky volatility run, but the CVaR runs have one
+#     seed: settling it would take the 5 seeds of Part 6
 #   - Observe `RandomSearch` pick the same portfolio from both of its fronts
 #     in 15 of 15 folds: it draws its candidates without looking at the
 #     losses, so only the filter of the front changes, and the
 #     highest-Sharpe candidate sits on both
 # - In short, with these ETFs, optimizing the 95% CVaR in place of the
-#   volatility barely changes the fronts, the picks, or the test years: the
-#   choice of volatility in Parts 4-6 costs nothing, so this bonus also checks
-#   the robustness of Part 5
+#   volatility changes the fronts and the test-year tails little: the choice
+#   of volatility in Parts 4-6 costs little that one seed can measure, and
+#   the lead of the CVaR-ratio pick is a hint for a 5-seed check, not a result
 
 # %% [markdown]
 # **Implementation** `utils.cvar(returns, alpha=0.95)`
@@ -1762,8 +1843,10 @@ hintros.print_obj_info(utils.cvar)
 # - Inputs
 #   - `test_year` of the figure, with `cost_bps` of Cell 5.1, seed 0, and 10,000
 #     evaluations, for both optimizers; the drawdown's reference point is 0.80
-#   - These 30 runs take about 37 minutes in 15 processes: for each candidate,
-#     Nevergrad recomputes the volume of the front, which keeps growing
+#   - On an empty cache, these 30 runs took 2 h 14 min in 10 processes, a time
+#     set by two `NGOpt` runs, the folds of 2013 and 2023, whose fronts grew to
+#     2,697 and 2,161 points: for each candidate, Nevergrad recomputes the
+#     volume of the front, so a larger front makes every step slower
 #
 # - Three picks per fold
 #   - `2 losses, Sharpe`: the pick of Part 5
@@ -1836,34 +1919,37 @@ print("\n".join(
 #     stay on the front because no point beats them on all three losses
 # - Read the right panel and the first two comments
 #   - Observe the drawdown against the volatility as a U: the lowest-volatility
-#     portfolio (7.1%, 67% in bonds) fell 16.3%, deepest on 2022-10-20, after
-#     bonds had slid for months; the shallowest-drawdown one (9.1%, 41% in
-#     bonds, 27% SPY) fell 14.7%, deepest on 2020-03-18, the COVID crash. A
+#     portfolio (7.5%, 69% in bonds) fell 17.0%, deepest on 2022-10-20, after
+#     bonds had slid for months; the shallowest-drawdown one (9.6%, 40% in
+#     bonds, 32% SPY) fell 14.7%, deepest on 2020-03-18, the COVID crash. A
 #     mix of both suffered least from either fall
 # - Read the front comments
-#   - Observe the median `NGOpt` front grow from 122 to 204 points, larger in
-#     11 of 15 folds: each run is a new search, so 4 folds end with fewer
+#   - Observe the median `NGOpt` front grow from 95 to 637 points, larger in
+#     14 of 15 folds: each run is a new search, so 1 fold ends with fewer
 #     points
-#   - Observe `NGOpt`'s volume larger in 15 of 15 folds, by +6.8% on average:
+#   - Observe `NGOpt`'s volume larger in 15 of 15 folds, by +6.6% on average:
 #     the result of Cell 4.3 holds with three losses
 # - Read the picks
-#   - Observe the Calmar pick shallower on its training window: 9.8% on
-#     average against 11.2% for the two-loss pick, and in 2023 17.4% against
-#     19.8%, with more IEF (9.1%) and less SPY (19.4%)
+#   - Observe the Calmar pick shallower on its training window: 9.5% on
+#     average against 11.5% for the two-loss pick, and in 2023 17.7% against
+#     20.5%, with more IEF (9.0%) and DBC (34.2% against 30.6%), and less SPY
+#     (18.7% against 29.4%)
 # - Read the out-of-sample table and the last comments
-#   - Observe the worst drawdown of the whole path at -19.1% for the Calmar
-#     pick against -21.9%: one number per strategy, from one event, so it has
+#   - Observe the worst drawdown of the whole path at -19.3% for the Calmar
+#     pick against -20.7%: one number per strategy, from one event, so it has
 #     no error bar
 #   - Observe the yearly drawdowns barely move, +0.002 with a standard error of
-#     0.004, shallower in 9 of 15 years
-#   - Observe a mean Sharpe of 0.874 against 0.969, higher in 10 of 15 years
-#     but -1.644 in 2014: without 2014, +0.016, too small to tell from noise
-#   - Observe the three-loss front picked by Sharpe (0.984) close to the
-#     two-loss pick: the third loss mostly matters through the rule that uses
-#     it
+#     0.004, shallower in 8 of 15 years
+#   - Observe a mean Sharpe of 0.858 against 0.997, higher in only 8 of 15
+#     years, with -1.452 in 2014; without 2014, -0.046: the full difference,
+#     -0.139, is 1.2 standard errors, too small to tell from noise
+#   - Observe the three-loss front picked by Sharpe (1.008) close to the
+#     two-loss pick (0.997): the third loss mostly matters through the rule
+#     that uses it
 # - In short, a third loss gives more to choose from, and a pick with shallower
 #   training drawdowns; out of sample, its yearly drawdowns barely change, and
-#   picking by a single worst fall per window costs return in some years
+#   picking by a single worst fall per window gives up some Sharpe, by an
+#   amount within the noise
 
 # %% [markdown]
 # **Implementation** `utils.calmar_ratio(returns, rf_annual)`
@@ -1901,7 +1987,7 @@ hintros.print_obj_info(utils.calmar_ratio)
 # | Several objectives | `tell()` a list of losses after a reference point, then `pareto_front()` (Cells 4.2 and 4.3); any number of losses (Cell 7.2) | `create_study(directions=[...])`, then `study.best_trials` | `configure_optimization(objective="-a, -b")`, then `get_pareto_frontier()` |
 # | Algorithms | Evolutionary and other black-box methods; `NGOpt` picks one, here differential evolution, because there are two or more losses | TPE (tree-structured Parzen estimators) by default, also NSGA-II and others; pruners stop weak trials early | Bayesian optimization with BoTorch models, after quasi-random Sobol trials |
 # | `ask`/`tell` | `optimizer.ask()` and `optimizer.tell(candidate, losses)` (`run_optimizer()`), or `minimize()` | `study.ask()` and `study.tell(trial, values)`, or `study.optimize(objective, n_trials)` | `client.get_next_trials()` and `client.complete_trial()` |
-# | Cost per suggestion | Small: 10,000 two-loss evaluations take about 50 s here, mostly the simulator; with three losses, the front's bookkeeping grows (Cell 7.2) | Small with TPE | A model is fitted before each batch: suited to tens or hundreds of costly evaluations, as in the tutorial's 100 trials |
+# | Cost per suggestion | Small: 10,000 two-loss evaluations take 18 s (`RandomSearch`) to 41 s (`NGOpt`) here, of which the losses take about 4 s; the rest is the `ask`/`tell` loop around them, which grows with the front (Cell 7.2) | Small with TPE | A model is fitted before each batch: suited to tens or hundreds of costly evaluations, as in the tutorial's 100 trials |
 
 # %% [markdown]
 # **Guided usage**
@@ -1912,7 +1998,7 @@ hintros.print_obj_info(utils.calmar_ratio)
 #   - A cap checked before evaluation costs nothing when a candidate breaks it;
 #     a constraint computed after a trial pays for every rejected candidate
 # - Read the cost row
-#   - This problem has cheap evaluations (a few milliseconds of simulation)
+#   - This problem has cheap evaluations (under half a millisecond each)
 #     and needs 10,000 per fold and 15 folds: Nevergrad and Optuna's TPE fit
 #     it; Ax fits problems where each evaluation is expensive, such as
 #     training a model, and a few hundred are all one can afford
@@ -1924,16 +2010,24 @@ hintros.print_obj_info(utils.calmar_ratio)
 #   larger hypervolume on every fold with seed 0 (Cell 4.3), in 223 of 225
 #   (cost, seed, fold) runs (Cell 6.1), and with three losses (Cell 7.2); with
 #   two or more losses, `NGOpt` runs differential evolution
-# - Its picks beat both baselines out of sample: a mean Sharpe of 0.97 against
-#   0.69 (equal weight) and 0.77 (min variance) with seed 0 (Cell 5.2), and
-#   0.985 $\pm$ 0.013 across five seeds at 10 basis points (Cell 6.1)
-# - The lead survives the seeds and costs from 0 to 25 basis points, but it is
-#   about one standard error of the 15 test years: a lucky seed is ruled out,
-#   lucky years are not (Cell 6.1)
+# - Its picks beat both baselines out of sample: a mean Sharpe of 0.997
+#   against 0.689 (equal weight) and 0.769 (min variance) with seed 0 (Cell
+#   5.2), and 0.982 $\pm$ 0.013 across five seeds at 10 basis points (Cell 6.1)
+# - The lead survives the seeds and costs from 0 to 25 basis points, with every
+#   seed above both baselines, but it is about one standard error of the 15
+#   test years: a lucky seed is ruled out, lucky years are not (Cell 6.1)
+# - A single `NGOpt` run is one draw: replacing the simulator's day-by-day loop
+#   moved the losses by less than $10^{-13}$, left every `RandomSearch` run
+#   unchanged, and sent every `NGOpt` run down another path, taking seed 0 at
+#   10 basis points from the lowest of the five seeds to the highest (Cells
+#   4.3 and 6.1). The
+#   conclusions averaged over folds and seeds held; those drawn inside one fold
+#   did not (Cell 6.2)
 # - Simple portfolios that the 40% cap rules out ended 2011-2025 with more
 #   wealth (100% SPY, a 60/40 mix reset each January), but picking them took
 #   hindsight (Cell 5.4)
 # - The bonuses change little: CVaR in place of volatility gives nearly the
-#   same fronts and test-year tails (Cell 7.1); drawdown as a third loss gives
-#   more choice and shallower training drawdowns, but no measurable
-#   out-of-sample gain (Cell 7.2)
+#   same fronts and test-year tails, and its CVaR-ratio pick leads in 12 of 15
+#   years by a margin one seed cannot confirm (Cell 7.1); drawdown as a third
+#   loss gives more choice and shallower training drawdowns, but no
+#   measurable out-of-sample gain (Cell 7.2)
